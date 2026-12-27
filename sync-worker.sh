@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+umask 077
+exec python3 - <<'PY'
+import datetime as dt
+import http.client
+import json
+import os
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+url = urlsplit(os.getenv('WORKER_URL', ''))
+token = os.getenv('SYNC_TOKEN')
+client = os.getenv('CF_ACCESS_CLIENT_ID')
+secret = os.getenv('CF_ACCESS_CLIENT_SECRET')
+if (url.scheme != 'https' or not url.hostname or url.netloc != url.hostname
+        or url.path not in ('', '/') or url.query or url.fragment or not token):
+    sys.exit('WORKER_URL（HTTPSのオリジン）と SYNC_TOKEN を確認してください。')
+if bool(client) != bool(secret):
+    sys.exit('Access サービストークンの設定が不完全です。')
+
+def fetch(name, key, **args):
+    raw = subprocess.check_output(['/opt/hatch/bin/moneyforward-me', 'call-tool',
+        '--name', name, '--arguments-json', json.dumps(args)],
+        stderr=subprocess.DEVNULL, timeout=120,
+        env={k:v for k,v in os.environ.items() if k not in
+             ('SYNC_TOKEN','CF_ACCESS_CLIENT_ID','CF_ACCESS_CLIENT_SECRET','WORKER_URL')})
+    obj = json.loads(raw)
+    content = obj.get('structuredContent', obj)
+    if obj.get('isError') or not isinstance(content[key], list):
+        raise ValueError()
+    return content[key]
+
+try:
+    end = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+    months, dates, transactions = [], [], []
+    for _ in range(3):
+        start = end.replace(day=1)
+        months.append(start.strftime('%Y-%m'))
+        dates.append(end.isoformat())
+        rows = fetch('list_transactions','transactions',from_date=str(start),to_date=str(end))
+        if any(not str(start) <= r['date'] <= str(end) for r in rows):
+            raise ValueError()
+        transactions.extend(rows)
+        end = start - dt.timedelta(days=1)
+    payload = dict(months=months, transactions=transactions,
+        balances=fetch('list_asset_balances','balances',dates=dates),
+        holdings=fetch('list_asset_holdings','holdings'),
+        summaries=fetch('list_household_summaries_by_category','household_summaries',months=months))
+except Exception:
+    sys.exit('取得失敗。接続・認証・件数上限を確認してください。送信していません。')
+
+headers = {'Content-Type':'application/json', 'Authorization':'Bearer ' + token}
+if client:
+    headers.update({'CF-Access-Client-Id':client, 'CF-Access-Client-Secret':secret})
+try:
+    conn = http.client.HTTPSConnection(url.hostname, timeout=120)
+    conn.request('POST', '/api/sync', json.dumps(payload, ensure_ascii=False).encode(), headers)
+    response = conn.getresponse()
+    if response.status != 200 or json.loads(response.read(4096)).get('ok') is not True:
+        sys.exit(f'同期失敗（HTTP {response.status}）。Access・トークン・データ形式を確認してください。')
+except Exception:
+    sys.exit('同期結果を確認できませんでした。接続先と認証を確認してください。')
+print('同期完了')
+PY

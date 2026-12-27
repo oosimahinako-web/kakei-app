@@ -1,0 +1,11 @@
+/data/
+/config.json
+__pycache__/
+*.sqlite3*
+*.log
+.env
+.env.*
+.dev.vars*
+.wrangler/
+node_modules/
+*.backup.sql
