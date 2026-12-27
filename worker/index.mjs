@@ -1,5 +1,5 @@
 import schema from './schema.sql'
-import {check, day, month, string, integer, Invalid, sync} from './sync.mjs'
+import {check, day, month, string, integer, Invalid, normalize, sync} from './sync.mjs'
 
 const reply = (status, value = {ok:false}, headers = {}) => Response.json(value, {
   status, headers: {...headers, 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'}
@@ -22,10 +22,34 @@ async function matches(input, secret) {
   return new Uint8Array(actual).reduce((diff,b,i) => diff | (b ^ bytes[i]), 0) === 0
 }
 
+const sum = rows => rows.reduce((total,row)=>total+row.amount,0)
+
+function subscriptions(entries,previous) {
+  const items = entries.filter(e=>e.kind==='expense' && e.category==='サブスク')
+    .map(({day,memo,amount})=>({day,memo,amount}))
+  function group(rows) {
+    const groups = new Map()
+    for (const {memo,amount} of rows) {
+      const key = normalize(memo)
+      if (!groups.has(key)) groups.set(key,{memo,amount:0})
+      groups.get(key).amount += amount
+    }
+    return groups
+  }
+  const now = group(items), before = group(previous)
+  const increased = [], stopped = []
+  for (const [key,row] of now) {
+    const prior = before.get(key)
+    if (!prior || row.amount>prior.amount) increased.push({...row,previous:prior?.amount ?? null})
+  }
+  for (const [key,row] of before) if (!now.has(key)) stopped.push(row)
+  return {items,total:sum(items),increased,stopped}
+}
+
 async function snapshot(db, selected) {
   const today = new Date(Date.now()+9*3600000).toISOString().slice(0,10)
   const m = selected === undefined ? today.slice(0,7) : month(selected)
-  const [balances,holdings,entries,totals,budgets,categories] = await db.batch([
+  const [balances,holdings,entries,totals,budgets,categories,manual,trend,previous] = await db.batch([
     db.prepare('SELECT * FROM balances WHERE day=(SELECT max(day) FROM balances) ORDER BY amount DESC'),
     db.prepare('SELECT * FROM holdings ORDER BY amount DESC'),
     db.prepare('SELECT * FROM entries WHERE substr(day,1,7)=? ORDER BY day DESC,id DESC').bind(m),
@@ -33,9 +57,20 @@ async function snapshot(db, selected) {
       WHERE substr(day,1,7) IN (?,strftime('%Y-%m',?||'-01','-1 month'))
       GROUP BY 1,2,3 ORDER BY amount DESC`).bind(m,m),
     db.prepare('SELECT * FROM budgets WHERE month=? ORDER BY amount DESC').bind(m),
-    db.prepare("SELECT DISTINCT kind,category FROM entries UNION SELECT 'expense',category FROM budgets")
+    db.prepare("SELECT DISTINCT kind,category FROM entries UNION SELECT 'expense',category FROM budgets"),
+    db.prepare('SELECT * FROM manual_balances ORDER BY id'),
+    db.prepare(`WITH RECURSIVE months(m,n) AS (
+      SELECT ?,1 UNION ALL SELECT strftime('%Y-%m',m||'-01','-1 month'),n+1 FROM months WHERE n<6
+    ) SELECT m AS month,coalesce(sum(amount),0) AS amount FROM months
+      LEFT JOIN entries ON substr(day,1,7)=m AND kind='expense'
+      GROUP BY m ORDER BY m`).bind(m),
+    db.prepare(`SELECT memo,amount FROM entries WHERE kind='expense' AND category='サブスク'
+      AND substr(day,1,7)=strftime('%Y-%m',?||'-01','-1 month')`).bind(m)
   ])
-  return {today, month:m, balances:balances.results, holdings:holdings.results,
+  const husband = sum(balances.results), wife = sum(manual.results)
+  return {assets:{husband,wife,total:husband+wife},manualBalances:manual.results,
+    trend:trend.results,subscriptions:subscriptions(entries.results,previous.results),
+    today, month:m, balances:balances.results, holdings:holdings.results,
     entries:entries.results, totals:totals.results, budgets:budgets.results, categories:categories.results}
 }
 
@@ -43,8 +78,17 @@ async function save(db, path, b) {
   if (path === '/api/delete') {
     return db.prepare('DELETE FROM entries WHERE id=? AND author IS NOT NULL').bind(integer(b.id,1)).run()
   }
-  const amount = integer(b.amount, path === '/api/budget' ? 0 : 1)
+  if (path === '/api/balance' && b.delete === true)
+    return db.prepare('DELETE FROM manual_balances WHERE id=?').bind(integer(b.id,1)).run()
+  const amount = integer(b.amount, path === '/api/entry' ? 1 : 0)
   check(amount <= 999999999999)
+  if (path === '/api/balance') {
+    check(b.person === undefined || b.person === '妻')
+    const label = string(b.label,60).trim()
+    if ('id' in b) return db.prepare('UPDATE manual_balances SET label=?,amount=?,updated=CURRENT_TIMESTAMP WHERE id=?')
+      .bind(label,amount,integer(b.id,1)).run()
+    return db.prepare("INSERT INTO manual_balances(person,label,amount) VALUES('妻',?,?)").bind(label,amount).run()
+  }
   if (path === '/api/budget') {
     const args = [month(b.month), string(b.category,200)]
     return amount
@@ -68,7 +112,7 @@ export default {
     const path = url.pathname
     const importing = path === '/api/sync'
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(request)
-    if (!['/api/sync','/api/data','/api/entry','/api/delete','/api/budget'].includes(path)) return reply(404)
+    if (!['/api/sync','/api/data','/api/entry','/api/delete','/api/budget','/api/balance'].includes(path)) return reply(404)
     if (request.method !== 'POST') return reply(405)
     try {
       if (importing) {

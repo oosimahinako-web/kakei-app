@@ -45,7 +45,6 @@ small,.muted{display:block;font-size:14px;color:var(--muted);font-weight:400}
 .flow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
 .flow b{display:block;font-size:clamp(16px,2.7vw,24px);overflow-wrap:anywhere}
 .bar{display:block;height:10px;border-radius:9px;background:#edf1ed;overflow:hidden;margin:8px 0}
-.bar i{display:block;height:100%;border-radius:9px;background:var(--green)}
 .block{display:block}
 .empty{text-align:center;color:var(--muted);padding:28px 0}
 input,select,.segment{width:100%;background:#f5f7f4;border-radius:12px;padding:11px;border:1px solid #dce5de;min-height:48px}
@@ -95,4 +94,24 @@ input[name=amount]{font-size:24px;font-weight:700}
 }
 @media(min-width:721px) and (max-width:860px){
  .grid .row strong{font-size:14px}
+}
+.hero{background-size:auto 90%;padding:20px 24px}
+.hero .link{padding:0;min-height:36px}
+.split{display:flex;flex-wrap:wrap;gap:6px 20px;width:fit-content;max-width:100%;background:#e2f3eced;border-radius:10px;overflow-wrap:anywhere}
+.split>div{min-width:0}
+.split b{font-size:18px}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.donut{display:grid;place-items:center;width:min(210px,100%);margin:12px auto}
+.donut>*{grid-area:1/1}
+.donut svg,.trend{width:100%;display:block}
+.donut div{text-align:center;width:72%;overflow-wrap:anywhere;font-size:18px}
+.trend{margin:12px auto}
+.figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 4px;text-align:center;font-size:14px;overflow-wrap:anywhere}
+.figures small,.split small{font-size:12px}
+.subs h3{font-size:15px;margin:16px 0 6px;padding:7px 10px;background:var(--light);border-radius:8px}
+.block strong{flex:none}
+@media(max-width:720px){
+ .hero{padding:16px;background-size:36% auto;background-position:right top}
+ .split b{font-size:16px}
+ .figures{font-size:13px}
 }

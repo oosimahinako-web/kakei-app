@@ -96,8 +96,9 @@ test('再送、重複、月別置換、前月比、手入力と予算の保持',
   for(let i=0;i<2;i++) await post('sync',fixture())
   const s=await read()
   assert.equal(s.entries.length,2)
-  assert.equal(s.totals.length,2)
-  assert.equal(s.totals.find(x=>x.month===s.month).amount,10)
+  assert.equal(s.totals.length,3)
+  assert.equal(s.entries.find(e=>e.author).category,manual.category)
+  assert.equal(s.totals.filter(x=>x.month===s.month).reduce((n,x)=>n+x.amount,0),10)
   assert.equal(s.budgets.length,1)
   assert.equal(s.holdings.length,1)
   assert.deepEqual(s.balances.map(b=>b.amount),[5,-1])
@@ -183,4 +184,91 @@ test('匿名データで全タブの描画、検索、編集フォーム、月�
   assert.match(get('dialog form').innerHTML,/明細を編集/)
   await run('refresh(move(-1))')
   assert.equal(run('month'),'2026-01')
+})
+
+test('妻の残高は同源のみ変更可能。再同期・編集・削除で他の残高や明細を保持',async t=>{
+  const {post,read}=await setup(t)
+  const item={label:'架空',amount:8}
+  await post('balance',item,403,{Origin:'https://other.invalid'})
+  for(const invalid of [{amount:-1},{amount:1.5},{label:' '},{person:'夫'}])
+    await post('balance',{...item,...invalid},400)
+  await post('entry',manual)
+  await post('balance',item)
+  await post('balance',{label:'例',amount:0})
+  for(let i=0;i<2;i++)await post('sync',fixture())
+  const s=await read()
+  assert.deepEqual(s.assets,{husband:4,wife:8,total:12})
+  const {id,person,updated}=s.manualBalances[0]
+  assert.equal(person,'妻')
+  assert.ok(updated)
+  await post('balance',{id,label:'変更',amount:1})
+  const after=await read()
+  assert.equal(after.manualBalances[0].label,'変更')
+  assert.equal(after.assets.total,5)
+  await post('balance',{id,delete:true})
+  await post('balance',{id,delete:true},404)
+  assert.equal((await read()).manualBalances.length,1)
+  assert.deepEqual((await read()).entries,s.entries)
+})
+
+test('説明優先、元分類の補完、通常購入・収入の除外、再同期で分類更新',async t=>{
+  const {post,read}=await setup(t)
+  const cases=[
+    ['共益費','家賃'],['電力','光熱費'],['大阪ガス','光熱費'],['ガスト','外食'],
+    ['Amazon.co.jp','その他'],['Amazon Prime','サブスク'],['APPLE.COM/BILL','サブスク'],
+    ['Apple Store','その他'],['ＧＯＯＧＬＥ ＊ 例','サブスク'],['Google Store','その他'],
+    ['Claude','サブスク'],['au','通信費'],['Wi-Fi','通信費'],['Uber Eats','外食'],
+    ['コンビニ','食料品'],['ニトリ','日用品'],['ガソリン','交通'],['薬局','医療'],
+    ['GU','衣服・美容'],['Kindle','教育・書籍'],['Kindle Unlimited','サブスク'],
+    ['国民健康保険','税・社会保障'],['JR 新幹線','旅行'],['映画','趣味・娯楽'],
+    ['ATM','その他'],['例1','家賃','住宅'],['例2','外食','食費','外食・カフェ'],
+    ['例3','旅行','趣味・娯楽','旅行'],['例4','未分類','未分類'],
+    ['例5','光熱費','水道・光熱費'],['例6','食料品','食費','食料品'],
+    ['例7','医療','健康・医療'],['例8','教育・書籍','教養・教育']
+  ]
+  const f=fixture(),base=f.transactions[0]
+  f.transactions=cases.map(([description,,category='テスト',subcategory])=>({...base,description,category,subcategory}))
+  f.transactions.push({...base,type:'income',description:'Netflix'})
+  await post('sync',f)
+  const {entries}=await read()
+  for(const [memo,category] of cases) assert.equal(entries.find(e=>e.memo===memo).category,category,memo)
+  assert.equal(entries.find(e=>e.kind==='income').category,base.category)
+  f.transactions.find(e=>e.description==='例1').category='交通費'
+  await post('sync',f)
+  assert.equal((await read()).entries.find(e=>e.memo==='例1').category,'交通')
+})
+
+test('同額検出は異なる月の正規化した摘要だけ。固定費・物販・範囲外は除外',async t=>{
+  const {post,read}=await setup(t)
+  const f=fixture(),base=f.transactions[0]
+  f.months=['2026-01','2026-02']
+  f.transactions=f.months.flatMap((m,i)=>[
+    i?' ＡＢＣ  Club ':'abc club','家賃支払い','電気代支払','携帯電話料','住民税支払',
+    'Amazon.co.jp','例外少額','例外高額','別額テスト','12345'
+  ].map(description=>({...base,date:m+'-01',description,
+    amount:description==='例外少額'?1:description==='例外高額'?99999:description==='別額テスト'?200+i:200})))
+  for(const date of ['2026-02-01','2026-02-02'])f.transactions.push({...base,date,description:'同月のみ',amount:200})
+  await post('sync',f)
+  for(const month of f.months){
+    const s=await post('data',{month})
+    assert.equal(s.subscriptions.items.length,1)
+    assert.match(s.subscriptions.items[0].memo,/club/i)
+  }
+})
+
+test('年越しの6か月集計とサブスクの新規・合算増額・停止候補',async t=>{
+  const {post}=await setup(t)
+  for(const [day,memo,amount,kind='expense'] of [
+    ['2025-07-01','対象外',9],['2025-08-01','期間内',2],
+    ['2025-12-01','ＡＢＣ',4],['2025-12-02','終了',3],['2025-12-03','継続',2],
+    ['2026-01-01','abc',2],['2026-01-02','ABC',3],['2026-01-03','新規',1],
+    ['2026-01-04','継続',2],['2026-01-05','収入',9,'income']
+  ])await post('entry',{...manual,day,memo,amount,kind,category:'サブスク'})
+  const {subscriptions:s,trend,entries}=await post('data',{month:'2026-01'})
+  assert.equal(entries.length,5)
+  assert.deepEqual(trend.map(x=>x.amount),[2,0,0,0,9,8])
+  assert.equal(s.total,8)
+  assert.equal(s.items.length,4)
+  assert.deepEqual(s.stopped,[{memo:'終了',amount:3}])
+  assert.deepEqual(s.increased,[{memo:'新規',amount:1,previous:null},{memo:'ABC',amount:5,previous:4}])
 })
