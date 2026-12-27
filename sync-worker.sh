@@ -55,12 +55,13 @@ headers = {'Content-Type':'application/json', 'Authorization':'Bearer ' + token}
 if client:
     headers.update({'CF-Access-Client-Id':client, 'CF-Access-Client-Secret':secret})
 try:
-    conn = http.client.HTTPSConnection(url.hostname, timeout=120)
-    conn.request('POST', '/api/sync', json.dumps(payload, ensure_ascii=False).encode(), headers)
-    response = conn.getresponse()
-    if response.status != 200 or json.loads(response.read(4096)).get('ok') is not True:
-        sys.exit(f'同期失敗（HTTP {response.status}）。Access・トークン・データ形式を確認してください。')
+    args=['curl','-sS','-w','\n%{http_code}','-X','POST','https://'+url.hostname+'/api/sync','-H','Content-Type: application/json','-H','Authorization: Bearer '+token,'--data-binary','@-']
+    if client: args += ['-H','CF-Access-Client-Id: '+client,'-H','CF-Access-Client-Secret: '+secret]
+    out=subprocess.check_output(args,input=json.dumps(payload,ensure_ascii=False).encode(),timeout=120).decode()
+    body,code=out.rsplit('\n',1)
+    if code!='200' or json.loads(body).get('ok') is not True: sys.exit(f'同期失敗（HTTP {code}）。')
+except SystemExit: raise
 except Exception:
-    sys.exit('同期結果を確認できませんでした。接続先と認証を確認してください。')
+    sys.exit('同期結果を確認できませんでした。')
 print('同期完了')
 PY
