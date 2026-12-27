@@ -67,7 +67,7 @@ export default {
     const url = new URL(request.url)
     const path = url.pathname
     const importing = path === '/api/sync'
-    if (!path.startsWith('/api/')) return reply(404)
+    if (!path.startsWith('/api/')) return env.ASSETS.fetch(request)
     if (!['/api/sync','/api/data','/api/entry','/api/delete','/api/budget'].includes(path)) return reply(404)
     if (request.method !== 'POST') return reply(405)
     try {
