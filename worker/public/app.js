@@ -8,11 +8,9 @@ const paths={
  assets:'M4 20v-6h3v6zM11 20V9h3v11zM18 20V4h3v16z',
  add:'M12 4v16M4 12h16',close:'M6 6l12 12M18 6 6 18',
  back:'M15 6l-6 6 6 6',next:'M9 6l6 6-6 6',
- lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
 }
 const icon=name=>`<svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 document.querySelectorAll('.brand').forEach(el=>el.innerHTML=`<svg width="34" height="34" viewBox="0 0 40 40"><path d="M3 18 20 3l17 15v15q0 4-4 4H7q-4 0-4-4" fill="#16725d"/><path d="M20 31C0 18 17 12 20 20 24 12 40 18 20 31" fill="#ffda93"/></svg>ふたりの家計簿`)
-$('#lock').innerHTML=icon('lock')+' ログアウト'
 const tabs={home:'ホーム',book:'家計簿',add:'手入力',list:'明細',budget:'予算',assets:'資産'}
 const esc=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const yen=n=>n.toLocaleString('ja-JP')+'円'
@@ -21,15 +19,7 @@ const empty=(msg='データがありません')=>`<p class="empty">${msg}</p>`
 let data,month,page='home',filter='',query='',category='',toastTimer,revision=0
 async function api(route,body={}){
  const r=await fetch('/api/'+route,{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- if(!r.status||[401,403,503].includes(r.status)||!r.headers.get('Content-Type')?.includes('application/json')){
-  const expired=!!data
-  lock()
-  if(r.status===503)throw Error('現在ログインできません。APP_PINの設定を確認してください')
-  if(r.status!==401)throw Error('再読み込みしてください')
-  if(route==='login')throw Error('PINが違います')
-  throw Error(expired?'もう一度ログインしてください':'')
- }
- if(r.status===429)throw Error('時間をおいてからもう一度お試しください')
+ if(!r.status||!r.headers.get('Content-Type')?.includes('application/json'))throw Error('再読み込みしてください')
  if(!r.ok)throw Error(r.status===400?'入力内容を確認してください':'処理できませんでした。再読み込みしてください')
  return r.json()
 }
@@ -42,29 +32,6 @@ function error(e){
 function toast(msg){
  clearTimeout(toastTimer);$('#toast').hidden=false;$('#toast').textContent=msg
  toastTimer=setTimeout(()=>$('#toast').hidden=true,2200)
-}
-function lock(){
- revision++
- data=null;month=undefined;page='home';filter=query=category=''
- dialog.close();form.replaceChildren();form.onsubmit=null;main.replaceChildren()
- $('#inside').hidden=true;$('#gate').hidden=false
- $('#login').hidden=false;$('#warning').textContent='';$('#pin').value=''
-}
-$('#login').onsubmit=async e=>{
- e.preventDefault()
- const button=$('#login button')
- button.disabled=true
- $('#warning').textContent=''
- try{
-  await api('login',{pin:$('#pin').value})
-  $('#pin').value=''
-  await refresh()
- }catch(e){error(e)}
- finally{button.disabled=false}
-}
-$('#lock').onclick=async ()=>{
- try{await api('logout');lock()}
- catch(e){error(e)}
 }
 async function refresh(target=month){
  const current=++revision

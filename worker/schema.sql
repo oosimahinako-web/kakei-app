@@ -27,9 +27,3 @@ CREATE TABLE IF NOT EXISTS budgets(
  month TEXT NOT NULL, category TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
  PRIMARY KEY(month,category)
 );
-CREATE TABLE IF NOT EXISTS app_sessions(
- digest TEXT PRIMARY KEY, expires INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS login_attempts(
- client TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL
-);

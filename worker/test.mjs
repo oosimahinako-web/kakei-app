@@ -16,7 +16,7 @@ const hooks = registerHooks({
 const {default:worker} = await import('./index.mjs')
 hooks.deregister()
 const origin = 'https://test.invalid'
-async function setup(t,login=true) {
+async function setup(t) {
   const db = new DatabaseSync(':memory:')
   t.after(()=>db.close())
   const DB = {
@@ -37,23 +37,19 @@ async function setup(t,login=true) {
       } catch(e){ db.exec('ROLLBACK'); throw e }
     }
   }
-  const env = {DB,SYNC_TOKEN:'sample',APP_PIN:'0123'}
-  let cookie=''
-  let issued=''
+  const env = {DB,SYNC_TOKEN:'sample'}
   async function post(route,body={},status=200,headers={}) {
     const request = new Request(origin+'/api/'+route,{method:'POST', headers:{
       Origin:origin,'Content-Type':'application/json', Authorization:'Bearer sample',
-      Cookie:cookie, ...headers
+      ...headers
     },body:JSON.stringify(body)})
     const r = await worker.fetch(request,env)
     assert.equal(r.status,status)
     assert.match(r.headers.get('Cache-Control'),/no-store/)
-    issued=r.headers.get('Set-Cookie')
-    if(issued) cookie=issued.split(';')[0]
+    assert.equal(r.headers.get('Set-Cookie'),null)
     return r.json()
   }
-  if(login) await post('login',{pin:env.APP_PIN})
-  return {db,env,post,cookie:()=>cookie,issued:()=>issued,read:()=>post('data',{month:'2026-02'})}
+  return {db,env,post,read:()=>post('data',{month:'2026-02'})}
 }
 const manual = {day:'2026-02-01',kind:'expense',amount:3,category:'テスト',author:'A'}
 function fixture() {
@@ -66,60 +62,28 @@ function fixture() {
     summaries:[{month:'2026-02',income:[],expenses:[{category_name:'例',value_in_jpy:9}]}]}
 }
 
-test('PIN未設定時は通常APIを閉じ、同期だけは独立して初期化できる',async t=>{
-  const {post,env,db}=await setup(t,false)
-  delete env.APP_PIN
-  for(const route of ['login','logout','data','entry','delete','budget','unknown']) await post(route,{},503)
+test('PINなしで通常APIが使え、同期だけSYNC_TOKENで保護される',async t=>{
+  const {post,env,db}=await setup(t)
+  await post('data')
+  await post('entry',manual)
+  for(const route of ['login','logout','unknown']) await post(route,{},404)
+  await post('data',{},403,{Origin:'https://other.invalid'})
+  await post('entry',manual,415,{'Content-Type':'text/plain'})
   await post('sync',fixture(),401,{Authorization:''})
   await post('sync',fixture(),401,{Authorization:'Bearer bad'})
   await post('sync',fixture())
   assert.ok(db.prepare('SELECT 1 FROM entries').get())
   delete env.SYNC_TOKEN
   await post('sync',fixture(),401)
-})
-
-test('PIN・Origin・Cookie認証とログアウト、同期トークンとの分離',async t=>{
-  const {post,env,cookie,issued}=await setup(t,false)
-  for(const route of ['data','entry','budget','delete','logout'])
-    await post(route,{},401,{'Cf-Access-Authenticated-User-Email':'sample@example.invalid'})
-  const credentials={pin:env.APP_PIN}
-  await post('login',credentials,403,{Origin:'https://other.invalid'})
-  await post('login',{pin:'wrong'},401)
-  assert.equal(issued(),null)
-  await post('login',credentials)
-  for(const flag of ['HttpOnly','Secure','SameSite=Strict','Path=/','Max-Age=43200'])
-    assert.ok(issued().split('; ').includes(flag))
-  const saved=cookie()
-  await post('data',{},403,{Origin:'https://other.invalid'})
-  await post('entry',manual,415,{'Content-Type':'text/plain'})
-  await post('data',{},401,{Cookie:saved.slice(0,-1)+'x'})
-  await post('sync',fixture(),401,{Authorization:''})
-  delete env.SYNC_TOKEN
   await post('data')
-  await post('logout')
-  assert.match(issued(),/Max-Age=0/)
-  await post('data',{},401,{Cookie:saved})
 })
 
-test('初期化の再実行と既存データ保持、PIN変更・期限切れ',async t=>{
-  const {db,env,post,read}=await setup(t)
+test('初期化の再実行と既存データ保持',async t=>{
+  const {env,post,read}=await setup(t)
   await post('entry',manual)
   const before=await read()
   env.DB={...env.DB}
   assert.deepEqual(await read(),before)
-  env.APP_PIN='changed'
-  await post('data',{},401)
-  await post('login',{pin:env.APP_PIN})
-  db.exec('UPDATE app_sessions SET expires=0')
-  await post('data',{},401)
-})
-
-test('PIN連続失敗の制限と解除',async t=>{
-  const {db,env,post}=await setup(t,false)
-  for(let i=0;i<5;i++)await post('login',{pin:'wrong'},401)
-  await post('login',{pin:env.APP_PIN},429)
-  db.exec('UPDATE login_attempts SET expires=0')
-  await post('login',{pin:env.APP_PIN})
 })
 test('再送、重複、月別置換、前月比、手入力と予算の保持',async t=>{
   const {post,read,db}=await setup(t)
@@ -182,10 +146,9 @@ import {runInNewContext} from 'node:vm'
 
 
 test('匿名データで全タブの描画、検索、編集フォーム、月移動',async t=>{
-  const {post,cookie}=await setup(t)
+  const {post}=await setup(t)
   await post('sync',fixture())
   await post('entry',{...manual,memo:'<i>架空</i>'})
-  await post('logout')
   const nodes=new Map()
   const get=selector=>{
     if(!nodes.has(selector)) nodes.set(selector,{elements:{kind:{}},showModal(){this.open=true},close(){this.open=false},replaceChildren(){this.innerHTML=''}})
@@ -196,17 +159,12 @@ test('匿名データで全タブの描画、検索、編集フォーム、月�
     window:{scrollTo(){}},
     fetch:async (url,options)=>{
       const route=url.slice(5)
-      const status=route==='data' && cookie()==='__Host-session=' ? 401 : 200
-      return Response.json(await post(route,{month:'2026-02',...JSON.parse(options.body)},status),{status})
+      return Response.json(await post(route,{month:'2026-02',...JSON.parse(options.body)}))
     }
   }
   const run=source=>runInNewContext(source,context)
   await run(readFileSync(new URL('public/app.js',import.meta.url),'utf8'))
-  assert.equal(get('#login').hidden,false)
-  assert.equal(get('#inside').hidden,true)
-  get('#pin').value='0123'
-  await get('#login').onsubmit({preventDefault(){}})
-  assert.equal(get('#pin').value,'')
+  assert.equal(get('#gate').hidden,true)
   assert.equal(get('#inside').hidden,false)
   assert.match(get('main').innerHTML,/総資産/)
   run("navigate('book')")
@@ -225,8 +183,4 @@ test('匿名データで全タブの描画、検索、編集フォーム、月�
   assert.match(get('dialog form').innerHTML,/明細を編集/)
   await run('refresh(move(-1))')
   assert.equal(run('month'),'2026-01')
-  await get('#lock').onclick()
-  assert.equal(get('#inside').hidden,true)
-  assert.equal(get('main').innerHTML,'')
-  assert.equal(run('data'),null)
 })

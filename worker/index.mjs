@@ -22,37 +22,6 @@ async function matches(input, secret) {
   return new Uint8Array(actual).reduce((diff,b,i) => diff | (b ^ bytes[i]), 0) === 0
 }
 
-const lifetime = 12*3600
-const cookie = (token, age) => ({
-  'Set-Cookie': `__Host-session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`
-})
-// PIN 変更時には既存の Cookie も無効になる。
-async function sessionKey(token, pin) {
-  return btoa(String.fromCharCode(...new Uint8Array(await digest(token + ':' + pin))))
-}
-
-async function login(request, {DB,APP_PIN}, pin) {
-  if (typeof pin !== 'string') return reply(400)
-  const now = Date.now()
-  const client = request.headers.get('CF-Connecting-IP') || 'local'
-  const [,attempt] = await DB.batch([
-    DB.prepare('DELETE FROM login_attempts WHERE expires<=?').bind(now),
-    DB.prepare(`INSERT INTO login_attempts(client,attempts,expires) VALUES(?,1,?)
-      ON CONFLICT(client) DO UPDATE SET attempts=attempts+1 WHERE attempts<5
-      RETURNING attempts`).bind(client,now+600000)
-  ])
-  if (!attempt.results.length) return reply(429)
-  if (!await matches(pin,APP_PIN)) return reply(401)
-  const token = crypto.randomUUID()
-  await DB.batch([
-    DB.prepare('DELETE FROM login_attempts WHERE client=?').bind(client),
-    DB.prepare('DELETE FROM app_sessions WHERE expires<=?').bind(now),
-    DB.prepare('INSERT INTO app_sessions(digest,expires) VALUES(?,?)')
-      .bind(await sessionKey(token,APP_PIN),now+lifetime*1000)
-  ])
-  return reply(200,{ok:true},cookie(token,lifetime))
-}
-
 async function snapshot(db, selected) {
   const today = new Date(Date.now()+9*3600000).toISOString().slice(0,10)
   const m = selected === undefined ? today.slice(0,7) : month(selected)
@@ -99,26 +68,13 @@ export default {
     const path = url.pathname
     const importing = path === '/api/sync'
     if (!path.startsWith('/api/')) return reply(404)
-    if (!importing && !env.APP_PIN?.trim()) return reply(503)
-    if (!['/api/sync','/api/login','/api/logout','/api/data','/api/entry','/api/delete','/api/budget'].includes(path)) return reply(404)
+    if (!['/api/sync','/api/data','/api/entry','/api/delete','/api/budget'].includes(path)) return reply(404)
     if (request.method !== 'POST') return reply(405)
     try {
       if (importing) {
         if (!env.SYNC_TOKEN?.trim() || !await matches(request.headers.get('Authorization') || '', 'Bearer '+env.SYNC_TOKEN)) return reply(401)
       } else if (request.headers.get('Origin') !== url.origin) return reply(403)
       await initialize(env.DB)
-      if (!importing && path !== '/api/login') {
-        const token = request.headers.get('Cookie')?.match(/(?:^|;\s*)__Host-session=([a-f0-9-]{36})(?:;|$)/)?.[1]
-        if (!token) return reply(401)
-        const key = await sessionKey(token,env.APP_PIN)
-        const session = await env.DB.prepare('SELECT 1 FROM app_sessions WHERE digest=? AND expires>?')
-          .bind(key,Date.now()).all()
-        if (!session.results.length) return reply(401)
-        if (path === '/api/logout') {
-          await env.DB.prepare('DELETE FROM app_sessions WHERE digest=?').bind(key).run()
-          return reply(200,{ok:true},cookie('',0))
-        }
-      }
       if (request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/json') return reply(415)
       const max = importing ? 4*1024*1024 : 8192
       if (+request.headers.get('Content-Length') > max) return reply(413)
@@ -126,7 +82,6 @@ export default {
       if (raw.length > max) return reply(413)
       const body = JSON.parse(raw)
       check(body && typeof body === 'object' && !Array.isArray(body))
-      if (path === '/api/login') return await login(request,env,body.pin)
       if (importing) await sync(env.DB,body)
       else if (path === '/api/data') return reply(200,await snapshot(env.DB,body.month))
       else {

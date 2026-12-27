@@ -21,7 +21,7 @@ h1{font-size:23px;letter-spacing:.03em}
 header{background:white;border-bottom:1px solid var(--line)}
 header .wrap,.row,.between,.heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 header .wrap{height:68px}
-#lock,.link{color:var(--green);font-size:14px;padding:0 6px}
+.link{color:var(--green);font-size:14px;padding:0 6px}
 main{padding:22px 0 128px}
 .heading{margin-bottom:18px}
 .month{display:flex;align-items:center;gap:4px;font-weight:700}
@@ -96,5 +96,3 @@ input[name=amount]{font-size:24px;font-weight:700}
 @media(min-width:721px) and (max-width:860px){
  .grid .row strong{font-size:14px}
 }
-#login{max-width:300px;margin:auto}
-#pin{margin:16px 0;text-align:center;letter-spacing:.2em}
