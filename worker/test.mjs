@@ -160,7 +160,7 @@ test('匿名データで全タブの描画、検索、編集フォーム、月�
   }
   const context={
     document:{querySelector:get, querySelectorAll:()=>[],addEventListener(){}},
-    window:{scrollTo(){}},
+    window:{scrollTo(){},addEventListener(){}},navigator:{},
     fetch:async (url,options)=>{
       const route=url.slice(5)
       return Response.json(await post(route,{month:'2026-02',...JSON.parse(options.body)}))
@@ -352,6 +352,89 @@ test('サブスク表記揺れをまとめて返品を差し引き減額を判�
 })
 
 const asset=name=>readFileSync(new URL('public/'+name,import.meta.url))
+test('インストール案内は読み込み画面の前にあり、ホーム画面用の設定が揃う',()=>{
+  const html=asset('index.html').toString()
+  const banner=html.match(/<body>\s*<aside id="install-banner"[^>]*>([\s\S]*?)<\/aside>/)[1]
+  assert.match(banner,/src="\/icon-192.png"/)
+  assert.match(banner,/<button id="install-action"[^>]*>アプリにする<\/button>/)
+  assert.match(banner,/id="install-close"/)
+  for(const name of ['mobile-web-app-capable','apple-mobile-web-app-capable','apple-mobile-web-app-title','apple-mobile-web-app-status-bar-style']){
+    assert.ok(html.includes('name="'+name+'"'))
+  }
+  const manifest=JSON.parse(asset('manifest.webmanifest'))
+  for(const field of ['id','start_url','scope'])assert.equal(manifest[field],'/')
+  for(const field of ['name','short_name','description','theme_color','background_color'])assert.ok(manifest[field])
+  assert.equal(manifest.lang,'ja')
+  for(const icon of manifest.icons){
+    assert.equal(icon.type,'image/png')
+    assert.equal(icon.purpose,'any')
+  }
+})
+
+function installPage({navigator={},standalone=false,storage=new Map(),now=1000000000}={}){
+  const events={},nodes={}
+  const get=id=>nodes[id]??={hidden:true}
+  runInNewContext(asset('app.js').toString(),{
+    document:{querySelector:get,querySelectorAll:()=>[],addEventListener(){}},
+    window:{
+      matchMedia:query=>({matches:standalone && query==='(display-mode: standalone)'}),
+      addEventListener(name,fn){events[name]=fn}
+    },
+    navigator,Date:{now:()=>now},
+    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
+    fetch:()=>new Promise(()=>{}) // データ取得を保留したまま操作する
+  })
+  return {events,banner:get('#install-banner'),action:get('#install-action'),steps:get('#install-steps'),close:get('#install-close')}
+}
+
+test('読み込み中にプロンプトを保持し、承認またはappinstalledで非表示にする',async()=>{
+  for(const outcome of ['accepted','dismissed']){
+    const {events,banner,action}=installPage()
+    assert.equal(banner.hidden,false)
+    const calls=[]
+    events.beforeinstallprompt({preventDefault(){calls.push('prevent')},prompt(){calls.push('prompt')},userChoice:Promise.resolve({outcome})})
+    assert.deepEqual(calls,['prevent'])
+    await action.onclick()
+    assert.deepEqual(calls,['prevent','prompt'])
+    assert.equal(banner.hidden,outcome==='accepted')
+    events.appinstalled()
+    assert.equal(banner.hidden,true)
+  }
+})
+
+test('端末ごとの手順を案内し、プロンプトの失敗時にも手順を表示する',async()=>{
+  for(const navigator of [{userAgent:'iPhone'},{platform:'MacIntel',maxTouchPoints:5}]){
+    const {steps,action}=installPage({navigator})
+    assert.equal(steps.hidden,false)
+    assert.match(steps.textContent,/共有ボタン.*ホーム画面に追加.*「追加」/)
+    await action.onclick()
+    assert.match(steps.textContent,/Safari/)
+  }
+  const android=installPage({navigator:{userAgent:'Android'}})
+  await android.action.onclick()
+  assert.equal(android.steps.hidden,false)
+  assert.match(android.steps.textContent,/Chrome.*⋮.*ホーム画面に追加.*アプリをインストール/)
+  const page=installPage()
+  page.events.beforeinstallprompt({preventDefault(){},async prompt(){throw Error()}})
+  await page.action.onclick()
+  assert.equal(page.steps.hidden,false)
+  assert.match(page.steps.textContent,/ブラウザ.*アプリをインストール/)
+})
+
+test('旧設定を無視し、閉じてから7日間とstandalone起動時は表示しない',()=>{
+  const storage=new Map([['install-dismissed','1']])
+  const now=1000000000
+  const {banner,close}=installPage({storage,now})
+  assert.equal(banner.hidden,false)
+  close.onclick()
+  assert.equal(banner.hidden,true)
+  const expires=now+7*86400000
+  assert.equal(installPage({storage,now:expires-1}).banner.hidden,true)
+  assert.equal(installPage({storage,now:expires}).banner.hidden,false)
+  assert.equal(installPage({standalone:true}).banner.hidden,true)
+  assert.equal(installPage({navigator:{standalone:true}}).banner.hidden,true)
+})
+
 test('Workerはマニフェストの各URLで埋め込みPNGを指定寸法のまま配信する',async()=>{
   const manifest=JSON.parse(asset('manifest.webmanifest'))
   assert.equal(manifest.display,'standalone')

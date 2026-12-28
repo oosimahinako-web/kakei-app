@@ -130,8 +130,18 @@ details>.row:last-child{padding-bottom:14px}
 .checks,.subs{padding-block:10px}
 .checks summary{color:#965323}
 .checks>small{padding:6px 0;border-top:1px solid var(--line)}
-#install{margin:10px 4px;font-size:13px;color:var(--muted)}
-#dismiss{float:right;width:44px;font-size:20px}
+#install-banner{position:sticky;top:env(safe-area-inset-top,0px);z-index:2;display:grid;grid-template-columns:44px minmax(0,1fr) auto 44px;align-items:center;gap:8px;width:min(100% - 20px,880px);margin:10px auto;padding:10px;background:white;border:1px solid #add7c7;border-radius:20px;box-shadow:0 4px 16px #174f391a;overflow-wrap:anywhere}
+#install-banner img{border-radius:12px}
+#install-title{color:var(--green);text-wrap:balance}
+#install-action{background:var(--green);color:white;padding:8px 18px}
+#install-action:hover{background:#105a49}
+#install-close{font-size:24px;color:var(--muted)}
+#install-steps{grid-column:1/-1;padding:10px;background:var(--light);border-radius:12px;font-size:14px}
+@media(max-width:560px){
+ #install-banner{grid-template-columns:44px minmax(0,1fr) 44px}
+ #install-close{grid-column:3;grid-row:1}
+ #install-action{grid-column:1/-1}
+}
 .between,.hero,.card{overflow-wrap:anywhere}
 .row>strong,.block strong{max-width:55%;text-align:right}
 @media(max-width:380px){.card,.hero{padding-inline:12px}.between{gap:6px}.metrics{gap:5px}}

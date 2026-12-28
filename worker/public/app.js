@@ -1,5 +1,56 @@
 'use strict'
 const $=s=>document.querySelector(s), main=$('main'), dialog=$('dialog'), form=$('dialog form')
+setupInstallBanner()
+function setupInstallBanner(){
+ const banner=$('#install-banner'), action=$('#install-action'), steps=$('#install-steps')
+ const key='install-banner-dismissed-at'
+ if(window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone)return
+ try{
+  const dismissed=Number(localStorage.getItem(key))
+  if(dismissed && Date.now()-dismissed<7*24*60*60*1000)return
+ }catch{}
+
+ let pending
+ window.addEventListener('beforeinstallprompt',event=>{
+  if(banner.hidden)return
+  event.preventDefault()
+  pending=event
+ })
+ window.addEventListener('appinstalled',()=>{banner.hidden=true})
+
+ const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1)
+ const android=/Android/i.test(navigator.userAgent)
+ if(ios){
+  steps.textContent='共有ボタン →「ホーム画面に追加」→「追加」'
+  steps.hidden=false
+ }
+ $('#install-close').onclick=()=>{
+  banner.hidden=true
+  try{localStorage.setItem(key,String(Date.now()))}catch{}
+ }
+ action.onclick=async()=>{
+  if(pending){
+   const event=pending
+   pending=null
+   action.disabled=true
+   try{
+    await event.prompt()
+    const {outcome}=await event.userChoice
+    if(outcome==='accepted')banner.hidden=true
+    return
+   }catch{
+    // ブラウザの確認画面が使えないときは手順を表示する。
+   }finally{action.disabled=false}
+  }
+  if(ios)steps.textContent='Safariの共有ボタン（四角に上向き矢印）をタップし、下にスクロールして「ホーム画面に追加」→「追加」を選びます。'
+  else if(android)steps.textContent='Chromeの「⋮」→「ホーム画面に追加」または「アプリをインストール」を選び、画面の案内に従います。'
+  else steps.textContent='ブラウザのメニューやアドレスバーから「アプリをインストール」または「ホーム画面に追加」を選びます。'
+  steps.hidden=false
+ }
+ banner.hidden=false
+}
+
 const paths={
  home:'M3 11 12 3l9 8v10h-6v-7H9v7H3z',
  book:'M4 5q4-2 8 1 4-3 9-1v15q-5-2-9 1-4-3-9-1V5zM12 6v15',
@@ -58,9 +109,6 @@ function render(){
  $('nav').innerHTML=Object.entries(tabs).map(([id,name])=>`<button data-tab="${id}" class="${id===page?'active':''}">${icon(id)}${name}</button>`).join('')
  const picker=`<div class="month"><button data-step="-1" aria-label="前月">${icon('back')}</button>${month.slice(0,4)}年${+month.slice(5)}月<button data-step="1" aria-label="翌月">${icon('next')}</button></div>`
  main.innerHTML=`<div class="heading"><h1>${tabs[page]}</h1>${page==='assets'?'':picker}</div>`+({home,book,list,budget,assets}[page])()
- if(page==='home'&&!window.matchMedia?.('(display-mode: standalone)').matches){
-  try{$('#install').hidden=!!localStorage.getItem('install-dismissed')}catch{}
- }
  if(page==='book')details()
  if(page==='list'){
   $('#search').value=query
@@ -102,8 +150,7 @@ function home(){
  <section class="card checks"><details><summary>要確認 ・ ${review.length}件</summary>
  ${review.map(detailRow).join('')||empty('確認が必要な明細はありません')}</details>
  <small>支出に含めない移動 ・ ${data.transfers}件</small></section>
- <div class="grid"><div>${subscriptions()}${bars(true)}</div><div>${trend()}${wealth()}</div></div>
- <aside id="install" hidden><button id="dismiss" aria-label="案内を閉じる">×</button>Android の Chrome で「⋮」→「ホーム画面に追加」→「インストール」</aside>`
+ <div class="grid"><div>${subscriptions()}${bars(true)}</div><div>${trend()}${wealth()}</div></div>`
 }
 function line(name,sub,amount){
  return `<div class="row"><div>${esc(name)}<small>${esc(sub)}</small></div><strong class="${amount<0?'minus':''}">${yen(amount)}</strong></div>`
@@ -230,11 +277,6 @@ function entry(t={}){
 document.addEventListener('click',e=>{
  const b=e.target.closest('button')
  if(!b||!data)return
- if(b.id==='dismiss'){
-  $('#install').hidden=true
-  try{localStorage.setItem('install-dismissed','1')}catch{}
-  return
- }
  const d=b.dataset
  if(d.tab)navigate(d.tab)
  if(d.step)refresh(move(+d.step)).catch(error)

@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f6f7f1">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ふたりの家計簿">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>ふたりの家計簿</title>
@@ -11,6 +15,13 @@
 <script defer src="/app.js"></script>
 </head>
 <body>
+<aside id="install-banner" aria-labelledby="install-title" hidden>
+ <img src="/icon-192.png" width="44" height="44" alt="">
+ <strong id="install-title">ふたりの家計簿を<wbr>アプリにする</strong>
+ <button id="install-action" type="button" aria-controls="install-steps">アプリにする</button>
+ <button id="install-close" type="button" aria-label="インストール案内を閉じる">×</button>
+ <p id="install-steps" role="status" hidden></p>
+</aside>
 <section id="gate">
  <div class="welcome">
  <div class="scene"><div class="brand"></div></div>
