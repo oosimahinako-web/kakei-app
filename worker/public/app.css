@@ -101,17 +101,37 @@ input[name=amount]{font-size:24px;font-weight:700}
 .split>div{min-width:0}
 .split b{font-size:18px}
 .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-.donut{display:grid;place-items:center;width:min(210px,100%);margin:12px auto}
-.donut>*{grid-area:1/1}
-.donut svg,.trend{width:100%;display:block}
-.donut div{text-align:center;width:72%;overflow-wrap:anywhere;font-size:18px}
 .trend{margin:12px auto}
 .figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 4px;text-align:center;font-size:14px;overflow-wrap:anywhere}
 .figures small,.split small{font-size:12px}
-.subs h3{font-size:15px;margin:16px 0 6px;padding:7px 10px;background:var(--light);border-radius:8px}
 .block strong{flex:none}
 @media(max-width:720px){
  .hero{padding:16px;background-size:36% auto;background-position:right top}
  .split b{font-size:16px}
  .figures{font-size:13px}
 }
+.trend{display:block;width:100%}
+.hero{overflow-wrap:anywhere;background-size:min(35%,210px) auto;background-position:top right}
+.spending{background-size:min(40%,230px) auto}
+.spending .big{font-size:clamp(30px,8vw,42px);background:#e2f3eced;width:fit-content;max-width:100%;line-height:1.25;margin-bottom:12px}
+.badge,.note{background:#fff9;border-radius:12px;padding:5px 10px;font-size:14px;color:var(--green)}
+.metrics{display:grid;grid-template-columns:1fr 1fr;background:#ffffffd9;padding:12px;border-radius:15px;gap:10px;margin:20px 0 6px}
+.metrics b{font-size:clamp(16px,4.7vw,21px)}
+.metrics+small,.subs small{font-size:12px}
+summary{cursor:pointer;font-weight:700;overflow-wrap:anywhere;padding:10px 0;min-height:44px}
+summary.row, .subs>details>summary{list-style:none}
+summary::-webkit-details-marker{display:none}
+summary i{display:inline-block;font-style:normal;color:var(--green);font-size:20px}
+details[open]>summary i{transform:rotate(90deg)}
+details+details{border-top:1px solid var(--line)}
+details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:8px}
+details>.row:last-child{padding-bottom:14px}
+.note{margin-top:6px;background:var(--light)}
+.checks,.subs{padding-block:10px}
+.checks summary{color:#965323}
+.checks>small{padding:6px 0;border-top:1px solid var(--line)}
+#install{margin:10px 4px;font-size:13px;color:var(--muted)}
+#dismiss{float:right;width:44px;font-size:20px}
+.between,.hero,.card{overflow-wrap:anywhere}
+.row>strong,.block strong{max-width:55%;text-align:right}
+@media(max-width:380px){.card,.hero{padding-inline:12px}.between{gap:6px}.metrics{gap:5px}}

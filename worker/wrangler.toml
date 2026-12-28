@@ -7,7 +7,7 @@ keep_vars = true
 
 [assets]
 directory = "./public"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/icon-192.png", "/icon-512.png"]
 binding = "ASSETS"
 
 [[d1_databases]]

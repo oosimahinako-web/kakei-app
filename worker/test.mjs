@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
 import {registerHooks} from 'node:module'
+import {icons} from './icons.mjs'
 
 const schema = readFileSync(new URL('schema.sql',import.meta.url),'utf8')
 // Wrangler の Text ルールを Node でも再現する。
@@ -93,7 +94,9 @@ test('再送、重複、月別置換、前月比、手入力と予算の保持',
   prev.months=['2026-01']
   prev.transactions=[{...prev.transactions[0],date:'2026-01-31'}]
   await post('sync',prev)
-  for(let i=0;i<2;i++) await post('sync',fixture())
+  const duplicate=fixture()
+  for(const row of duplicate.transactions) row.id='fixture'
+  for(let i=0;i<2;i++) await post('sync',duplicate)
   const s=await read()
   assert.equal(s.entries.length,2)
   assert.equal(s.totals.length,3)
@@ -215,19 +218,19 @@ test('説明優先、元分類の補完、通常購入・収入の除外、再�
   const {post,read}=await setup(t)
   const cases=[
     ['共益費','家賃'],['電力','光熱費'],['大阪ガス','光熱費'],['ガスト','外食'],
-    ['Amazon.co.jp','その他'],['Amazon Prime','サブスク'],['APPLE.COM/BILL','サブスク'],
-    ['Apple Store','その他'],['ＧＯＯＧＬＥ ＊ 例','サブスク'],['Google Store','その他'],
+    ['Amazon.co.jp','その他'],['Amazon Prime','サブスク'],['APPLE.COM/BILL','要確認'],
+    ['Apple Store','その他'],['ＧＯＯＧＬＥ ＊ 例','要確認'],['Google Store','その他'],
     ['Claude','サブスク'],['au','通信費'],['Wi-Fi','通信費'],['Uber Eats','外食'],
     ['コンビニ','食料品'],['ニトリ','日用品'],['ガソリン','交通'],['薬局','医療'],
     ['GU','衣服・美容'],['Kindle','教育・書籍'],['Kindle Unlimited','サブスク'],
     ['国民健康保険','税・社会保障'],['JR 新幹線','旅行'],['映画','趣味・娯楽'],
     ['ATM','その他'],['例1','家賃','住宅'],['例2','外食','食費','外食・カフェ'],
-    ['例3','旅行','趣味・娯楽','旅行'],['例4','未分類','未分類'],
+    ['例3','旅行','趣味・娯楽','旅行'],['例4','要確認','未分類'],
     ['例5','光熱費','水道・光熱費'],['例6','食料品','食費','食料品'],
     ['例7','医療','健康・医療'],['例8','教育・書籍','教養・教育']
   ]
   const f=fixture(),base=f.transactions[0]
-  f.transactions=cases.map(([description,,category='テスト',subcategory])=>({...base,description,category,subcategory}))
+  f.transactions=cases.map(([description,,category='未分類',subcategory])=>({...base,description,category,subcategory}))
   f.transactions.push({...base,type:'income',description:'Netflix'})
   await post('sync',f)
   const {entries}=await read()
@@ -238,7 +241,7 @@ test('説明優先、元分類の補完、通常購入・収入の除外、再�
   assert.equal((await read()).entries.find(e=>e.memo==='例1').category,'交通')
 })
 
-test('同額検出は異なる月の正規化した摘要だけ。固定費・物販・範囲外は除外',async t=>{
+test('同額の繰り返しだけではサブスクにしない。固定費・物販も除外',async t=>{
   const {post,read}=await setup(t)
   const f=fixture(),base=f.transactions[0]
   f.months=['2026-01','2026-02']
@@ -251,8 +254,7 @@ test('同額検出は異なる月の正規化した摘要だけ。固定費・�
   await post('sync',f)
   for(const month of f.months){
     const s=await post('data',{month})
-    assert.equal(s.subscriptions.items.length,1)
-    assert.match(s.subscriptions.items[0].memo,/club/i)
+    assert.equal(s.subscriptions.items.length,0)
   }
 })
 
@@ -271,4 +273,126 @@ test('年越しの6か月集計とサブスクの新規・合算増額・停止�
   assert.equal(s.items.length,4)
   assert.deepEqual(s.stopped,[{memo:'終了',amount:3}])
   assert.deepEqual(s.increased,[{memo:'新規',amount:1,previous:null},{memo:'ABC',amount:5,previous:4}])
+})
+
+test('純支出・収入・推移で返品と投票払戻を相殺。移動は件数のみ、同一税明細は保持',async t=>{
+  const {post,read,db}=await setup(t)
+  db.exec(schema+'CREATE UNIQUE INDEX mf_unique ON entries(day,amount,memo,account,institution) WHERE author IS NULL')
+  const f=fixture(), {id,...base}=f.transactions[0]
+  f.transactions=[
+    ['Amazon テスト',9,'expense','書籍'],['Amazon テスト 返品',3,'income'],
+    ['日本中央競馬会',5],['SPAT4',8,'income'],['振替 テスト',7],
+    ['証券への送金',6],['口座間移動',8,'income'],['給与',9,'income'],
+    ['地方税',2],['地方税',2],['口座振替 電気代',1]
+  ].map(([description,amount,type='expense',category='未分類'])=>({...base,description,amount,type,category}))
+  await post('sync',f)
+  await post('sync',f)
+  const s=await read()
+  assert.equal(s.transfers,3)
+  assert.equal(s.entries.length,8)
+  assert.equal(s.trend.at(-1).amount,8)
+  assert.deepEqual(Object.fromEntries(s.totals.map(x=>[x.category,x.amount])),{
+    '教育・書籍':6,'趣味・娯楽':-3,'税・社会保障':4,'給与':9,'光熱費':1
+  })
+  assert.equal(s.entries.filter(e=>e.flow==='income').length,1)
+  assert.equal(s.entries.find(e=>e.kind==='refund').net,-3)
+  assert.equal(s.entries.find(e=>e.kind==='payout').net,-8)
+})
+
+test('施設の元分類、決済手段のみの保留、継続請求の集約',async t=>{
+  const {post,read}=await setup(t)
+  const f=fixture()
+  const cases=[
+    ['架空百貨店','衣服・美容','衣服','衣服・美容'],
+    ['架空モール','食費','食費','食料品'],
+    ['架空サービスエリア','食費','外食','外食'],
+    ['架空空港ターミナル','日用品','日用品','日用品'],
+    ['架空モール カフェ','日用品','日用品','外食'],
+    ['PAYPAY','食費','外食','要確認'],['Square/iD','日用品','日用品','要確認'],
+    ['OISHI VIET FOOD','未分類','未分類','外食'],
+    ['APPLE COM BILL','通信費','その他通信費','サブスク'],
+    ['APPLE.COM/BILL','通信費','','サブスク'],
+    ['GOOGLE PLAY JAPAN','通信費','情報サービス','サブスク']
+  ]
+  f.transactions=cases.map(([description,category,subcategory],id)=>({...f.transactions[0],id,description,category,subcategory}))
+  await post('sync',f)
+  const {entries,subscriptions}=await read()
+  for(const [memo,,,expected] of cases) assert.equal(entries.find(e=>e.memo===memo).category,expected,memo)
+  assert.deepEqual(Object.fromEntries(subscriptions.services.map(s=>[s.memo,s.items.length])),{'Appleの請求':2,'Googleの請求':1})
+})
+
+test('商品・店舗を元分類より優先し、用途不明は要確認にする',async t=>{
+  const {post,read}=await setup(t)
+  const f=fixture()
+  const cases=[
+    ['架空青果','食料品'],['架空百貨店','要確認'],['架空モール','要確認'],
+    ['架空カフェ','外食'],['架空市 さとふる','ふるさと納税'],['テストイヤホン','日用品'],
+    ['スギ薬局 架空ホテル店','日用品'],['架空シネマ','趣味・娯楽'],['謎の摘要','要確認']
+  ]
+  f.transactions=cases.map(([description],id)=>({...f.transactions[0],id,description,category:'未分類',subcategory:'未分類'}))
+  await post('sync',f)
+  const {entries}=await read()
+  for(const [memo,category] of cases)assert.equal(entries.find(e=>e.memo===memo).category,category)
+  assert.doesNotMatch(JSON.stringify(entries),/未分類/)
+})
+
+test('サブスク表記揺れをまとめて返品を差し引き減額を判定',async t=>{
+  const {post,read}=await setup(t)
+  const f=fixture()
+  f.months.push('2026-01')
+  f.transactions=['Netflix テスト','ネットフリックス','Netflix 架空','Netflix 返品'].map((description,id)=>({
+    ...f.transactions[0],description,id,date:id?manual.day:'2026-01-01',amount:id?2:5,type:id===3?'income':'expense'
+  }))
+  await post('sync',f)
+  const {subscriptions:s}=await read()
+  assert.equal(s.total,2)
+  assert.equal(s.services.length,1)
+  assert.equal(s.services[0].change,'減額')
+  assert.equal(s.services[0].items.length,3)
+})
+
+const asset=name=>readFileSync(new URL('public/'+name,import.meta.url))
+test('Workerはマニフェストの各URLで埋め込みPNGを指定寸法のまま配信する',async()=>{
+  const manifest=JSON.parse(asset('manifest.webmanifest'))
+  assert.equal(manifest.display,'standalone')
+  for(const size of [192,512]){
+    const path=manifest.icons.find(i=>i.sizes===size+'x'+size).src
+    assert.equal(path,'/icon-'+size+'.png')
+    const png=Buffer.from(icons[path],'base64')
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+    assert.equal(png.readUInt32BE(16),size)
+    assert.equal(png.readUInt32BE(20),size)
+    const response=await worker.fetch(new Request(origin+path),{})
+    assert.equal(response.status,200)
+    assert.equal(response.headers.get('Content-Type'),'image/png')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),png)
+    const head=await worker.fetch(new Request(origin+path,{method:'HEAD'}),{})
+    assert.equal(head.status,200)
+    assert.equal(head.headers.get('Content-Type'),'image/png')
+    assert.equal(head.body,null)
+  }
+})
+
+test('PWAは静的ファイルのみを保存し、API・Access転送・ログインHTMLは保存しない',async()=>{
+  let handler,response
+  const cached=[]
+  runInNewContext(asset('sw.js').toString(),{
+    self:{location:{origin},addEventListener(_,fn){handler=fn}},URL,
+    fetch:async()=>response,caches:{open:async()=>({put:req=>cached.push(req.url)})}
+  })
+  async function request(path,overrides={}){
+    const url=origin+path
+    response={url,type:'basic',status:200,headers:new Headers({'Content-Type':'text/css'}),clone(){},...overrides}
+    let result
+    handler({request:{url,method:'GET'},respondWith(p){result=p}})
+    return result
+  }
+  assert.equal(await request('/api/data'),undefined)
+  assert.equal(await request('/'),undefined)
+  await request('/app.css',{redirected:true})
+  await request('/app.css',{headers:new Headers({'Content-Type':'text/html'})})
+  assert.equal(cached.length,0)
+  await request('/app.css')
+  for(const path of Object.keys(icons)) await request(path,{headers:new Headers({'Content-Type':'image/png'})})
+  assert.deepEqual(cached,[origin+'/app.css',origin+'/icon-192.png',origin+'/icon-512.png'])
 })

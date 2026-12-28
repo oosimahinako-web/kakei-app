@@ -16,7 +16,7 @@ const esc=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;'
 const yen=n=>n.toLocaleString('ja-JP')+'円'
 const sum=rows=>rows.reduce((n,r)=>n+r.amount,0)
 const empty=(msg='データがありません')=>`<p class="empty">${msg}</p>`
-let data,month,page='home',filter='',query='',category='',toastTimer,revision=0
+let data,month,page='home',filter='',query='',toastTimer,revision=0
 async function api(route,body={}){
  const r=await fetch('/api/'+route,{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
  if(!r.status||!r.headers.get('Content-Type')?.includes('application/json'))throw Error('再読み込みしてください')
@@ -49,15 +49,18 @@ function move(delta){
  const [y,m]=month.split('-').map(Number)
  return new Date(Date.UTC(y,m-1+delta,1)).toISOString().slice(0,7)
 }
-function navigate(tab,cat=''){
+function navigate(tab){
  if(tab==='add')return entry()
- page=tab;category=cat;query='';filter=cat?'expense':''
+ page=tab;query=filter=''
  render();window.scrollTo(0,0)
 }
 function render(){
  $('nav').innerHTML=Object.entries(tabs).map(([id,name])=>`<button data-tab="${id}" class="${id===page?'active':''}">${icon(id)}${name}</button>`).join('')
  const picker=`<div class="month"><button data-step="-1" aria-label="前月">${icon('back')}</button>${month.slice(0,4)}年${+month.slice(5)}月<button data-step="1" aria-label="翌月">${icon('next')}</button></div>`
  main.innerHTML=`<div class="heading"><h1>${tabs[page]}</h1>${page==='assets'?'':picker}</div>`+({home,book,list,budget,assets}[page])()
+ if(page==='home'&&!window.matchMedia?.('(display-mode: standalone)').matches){
+  try{$('#install').hidden=!!localStorage.getItem('install-dismissed')}catch{}
+ }
  if(page==='book')details()
  if(page==='list'){
   $('#search').value=query
@@ -78,14 +81,29 @@ function wealth(){
  const {husband,wife,total}=data.assets
  const date=data.balances[0]?.day
  const manual=data.manualBalances.length
- return `<section class="hero"><h2>ふたりの総資産</h2>
+ return `<section class="hero"><h2>ふたりの総資産（最新）</h2>
  <div class="big">${date||manual?yen(total):'—'}</div>
  <div class="split"><div><small>夫 ・ 自動同期</small><b>${date?yen(husband):'未取得'}</b></div>
  <div><small>妻 ・ 手入力</small><b>${manual?yen(wife):'未登録'}</b></div></div>
  ${page==='home'?'<button class="link" data-tab="assets">残高を管理する ›</button>':''}</section>`
 }
+const diffText=n=>(n>0?'+':'')+yen(n)
+const comparable=()=>[month,move(-1)].every(m=>data.totals.some(t=>t.month===m))
 function home(){
- return wealth()+flow()+`<div class="grid">${bars(true)}<div>${trend()}${subscriptions()}</div></div>`
+ const rows=totals('expense'),current=sum(rows),delta=current-sum(totals('expense',move(-1)))
+ const fixed=sum(rows.filter(t=>['家賃','光熱費','通信費','サブスク'].includes(t.category)))
+ const review=data.entries.filter(t=>t.category==='要確認')
+ return `<section class="hero spending"><h2>${month===data.today.slice(0,7)?'今月':+month.slice(5)+'月'}の支出</h2>
+ <div class="big">${yen(current)}</div>
+ <span class="badge">前月比 ${comparable()?diffText(delta):'—'}</span>
+ <div class="metrics"><div><small>固定費</small><b>${yen(fixed)}</b></div>
+ <div><small>うちサブスク</small><b>${yen(data.subscriptions.total)}</b></div></div>
+ <small>固定費は家賃・光熱費・通信費・サブスク</small></section>
+ <section class="card checks"><details><summary>要確認 ・ ${review.length}件</summary>
+ ${review.map(detailRow).join('')||empty('確認が必要な明細はありません')}</details>
+ <small>支出に含めない移動 ・ ${data.transfers}件</small></section>
+ <div class="grid"><div>${subscriptions()}${bars(true)}</div><div>${trend()}${wealth()}</div></div>
+ <aside id="install" hidden><button id="dismiss" aria-label="案内を閉じる">×</button>Android の Chrome で「⋮」→「ホーム画面に追加」→「インストール」</aside>`
 }
 function line(name,sub,amount){
  return `<div class="row"><div>${esc(name)}<small>${esc(sub)}</small></div><strong class="${amount<0?'minus':''}">${yen(amount)}</strong></div>`
@@ -97,69 +115,67 @@ function assets(){
  <section class="card"><h2>夫の口座別残高</h2><small>MoneyForward ${b.length?esc(b[0].day)+' 時点 ・ 負債控除後':''}</small>${b.map(a=>line(a.account,a.category,a.amount)).join('')||empty()}</section>
  <section class="card"><h2>保有資産一覧</h2><small>口座・種別と評価額</small>${data.holdings.map(a=>line(a.name,[a.institution,a.account,a.category].join(' ・ '),a.amount)).join('')||empty()}</section>`
 }
-const bar=(p,color)=>`<svg class="bar" width="100%" height="8" aria-hidden="true"><rect width="${Math.min(p,100)}%" height="8" rx="4" fill="${color}"/></svg>`
+const bar=(p,color)=>`<svg class="bar" width="100%" height="8" aria-hidden="true"><rect width="${Math.max(0,Math.min(p,100))}%" height="8" rx="4" fill="${color}"/></svg>`
 const colors=['#23846e','#efac53','#e58166','#598db3','#978bbc','#a5b75a','#bc668c','#46abb0','#965a41','#566eb5','#cf905a','#85c9a1','#bc6870','#536f53','#88879f','#9caeaa']
-function donut(rows,total){
- let offset=0
- const arcs=rows.map(({amount},i)=>{
-  const size=100*amount/(total||1)
-  const arc=`<circle cx="100" cy="100" r="88" pathLength="100" stroke="${colors[i%colors.length]}" stroke-dasharray="${size} 100" stroke-dashoffset="-${offset}"/>`
-  offset+=size
-  return arc
- }).join('')
- return `<div class="donut"><svg viewBox="0 0 200 200" aria-hidden="true"><g fill="none" stroke-width="20" transform="rotate(-90 100 100)"><circle cx="100" cy="100" r="88" stroke="#edf1ed"/>${arcs}</g></svg><div><small>支出合計</small><b>${yen(total)}</b></div></div>`
+function racing(rows){
+ const bets=rows.filter(t=>t.kind==='bet'),payouts=rows.filter(t=>t.kind==='payout')
+ return bets.length+payouts.length?`<p class="note">競馬の純支出　${yen(sum(bets)-sum(payouts))}
+ <small>購入 ${yen(sum(bets))} ・ 払戻 ${yen(sum(payouts))}</small></p>`:''
 }
 function bars(compare=false){
  const rows=totals('expense'),total=sum(rows)
  const prev=new Map(totals('expense',move(-1)).map(t=>[t.category,t.amount]))
  const categories=new Map(rows.map(t=>[t.category,t.amount]))
- if(compare)for(const cat of prev.keys())if(!categories.has(cat))categories.set(cat,0)
- return `<section class="card"><div class="between"><h2>カテゴリ別支出</h2>${compare?'<button class="link" data-tab="book">家計簿へ ›</button>':'<b>'+yen(total)+'</b>'}</div>
- ${compare&&categories.size?donut(rows,total):''}
+ if(compare && comparable())for(const cat of prev.keys())if(!categories.has(cat))categories.set(cat,0)
+ return `<section class="card"><div class="between"><h2>カテゴリ別支出</h2>${compare?'<button class="link" data-tab="book">収支へ ›</button>':'<b>'+yen(total)+'</b>'}</div>
  ${[...categories].map(([cat,amount],i)=>{
-  const percent=100*amount/(total||1),diff=amount-(prev.get(cat)||0)
-  const change=diff>0?'↑ +':diff<0?'↓ −':'→ '
-  const delta=prev.size?change+yen(Math.abs(diff)):'—'
-  return `<button class="row block" data-cat="${esc(cat)}"><span class="between"><span>${esc(cat)}</span><strong>${yen(amount)} ›</strong></span>
-  ${bar(percent,colors[i%colors.length])}<small class="between">${percent.toFixed(1)}%
-  ${compare?`<span class="${!prev.size||!diff?'':diff>0?'minus':'plus'}">前月比 ${delta}</span>`:''}</small></button>`
+  const percent=total>0?100*amount/total:0,diff=amount-(prev.get(cat)||0)
+  const items=data.entries.filter(t=>t.flow==='expense'&&t.category===cat)
+  return `<details><summary class="row block"><span class="between"><b>${esc(cat)}</b><strong>${yen(amount)} <i>›</i></strong></span>
+  ${bar(percent,colors[i%colors.length])}<small class="between">${total>0?percent.toFixed(1)+'%':'—'}
+  <span class="${!comparable()||!diff?'':diff>0?'minus':'plus'}">前月比 ${comparable()?diffText(diff):'—'}</span></small>
+  ${racing(items)}</summary>${items.map(detailRow).join('')||empty('今月の支出はありません')}</details>`
  }).join('')||empty('この月の支出はありません')}</section>`
 }
 function trend(){
- const max=Math.max(1,...data.trend.map(t=>t.amount))
+ const values=data.trend.map(t=>t.amount)
+ const min=Math.min(0,...values),max=Math.max(0,...values),scale=100/(max-min||1)
+ const zero=10+max*scale
  return `<section class="card"><h2>6か月の支出推移</h2>
  <svg class="trend" viewBox="0 0 300 144" aria-hidden="true">
- ${[10,60,110].map(y=>`<path d="M0 ${y}h300" stroke="#e5eae3"/>`).join('')}
+ ${[zero].map(y=>`<path d="M0 ${y}h300" stroke="#e5eae3"/>`).join('')}
  ${data.trend.map(({amount,month:m},i)=>{
-  const h=100*amount/max,x=i*50+25
-  return `<rect x="${x-14}" y="${110-h}" width="28" height="${h}" rx="5" fill="${m===month?'#16725d':'#90cbb7'}"/><text x="${x}" y="132" text-anchor="middle" fill="currentColor" font-size="12">${+m.slice(5)}月</text>`
+  const h=amount*scale,x=i*50+25
+  return `<rect x="${x-14}" y="${zero-Math.max(h,0)}" width="28" height="${Math.abs(h)}" rx="5" fill="${amount<0?'#c55735':m===month?'#16725d':'#90cbb7'}"/><text x="${x}" y="132" text-anchor="middle" fill="currentColor" font-size="12">${+m.slice(5)}月</text>`
  }).join('')}</svg>
  <div class="figures">${data.trend.map(t=>`<div><small>${t.month.replace('-','/')}</small><b>${yen(t.amount)}</b></div>`).join('')}</div></section>`
 }
 function subscriptions(){
- const {items,total,increased,stopped}=data.subscriptions
- const name=r=>r.memo.trim()||'名称未入力'
- return `<section class="card subs"><div class="between"><h2>サブスク</h2><strong>${yen(total)}</strong></div>
- <small>${+month.slice(5)}月の明細 ・ ${items.length}件</small>
- ${items.map(r=>line(name(r),r.day.replaceAll('-','/'),r.amount)).join('')||empty('この月のサブスクはありません')}
- <h3>新規・増額</h3>
- ${increased.map(r=>line(name(r),r.previous===null?'前月なし':'前月比 +'+yen(r.amount-r.previous),r.amount)).join('')||'<small>なし</small>'}
- <h3>止まった候補</h3><small>前月のみの請求です。請求日前のものも含みます。</small>
- ${stopped.map(r=>line(name(r),'前月の合計',r.amount)).join('')||'<small>なし</small>'}</section>`
+ const {total,services}=data.subscriptions
+ const compare=comparable()
+ const changes=['新規','停止候補','増額','減額'].map(label=>label+' '+services.filter(s=>s.change===label).length).join(' ・ ')
+ const active=services.filter(s=>s.change!=='停止候補')
+ return `<section class="card subs"><details><summary><span class="between"><b>サブスク ・ ${active.length}件</b><strong>${yen(total)} <i>›</i></strong></span>
+ <small>${compare?changes:'前月比較なし'}</small></summary>
+ ${(compare?services:active).map(s=>`<details><summary class="row"><span>${esc(s.memo)}<small>${compare?s.change+' ・ 前月比 '+diffText(s.amount-(s.previous??0)):'前月比 —'}</small></span><strong>${yen(s.amount)} <i>›</i></strong></summary>
+ ${s.items.map(r=>line(r.memo,r.day,r.net)).join('')}</details>`).join('')||empty('請求はありません')}
+ ${compare?'<small>停止候補は前月のみ請求。今月の請求日前の場合もあります。</small>':''}</details></section>`
 }
-function book(){return flow()+bars()+'<section class="card"><h2>月の明細</h2><div id="details"></div></section>'}
+function book(){return flow()+bars()+'<section class="card"><details><summary>月の明細</summary><div id="details"></div></details></section>'}
 function list(){
- return `<section class="card"><input type="search" id="search" placeholder="内容・カテゴリを検索" aria-label="明細検索"><div class="segment">${['','expense','income'].map((v,i)=>`<button class="${filter===v?'active':''}" data-filter="${v}">${['すべて','支出','収入'][i]}</button>`).join('')}</div>${category?`<button class="link" data-tab="list">${esc(category)} ×</button>`:''}<div id="details"></div></section>`
+ return `<section class="card"><input type="search" id="search" placeholder="内容・カテゴリを検索" aria-label="明細検索"><div class="segment">${['','expense','income'].map((v,i)=>`<button class="${filter===v?'active':''}" data-filter="${v}">${['すべて','支出','収入'][i]}</button>`).join('')}</div><div id="details"></div></section>`
+}
+function detailRow(t){
+ const tag=t.author?'button':'div',credit=t.flow==='income'||t.kind==='refund'||t.kind==='payout'
+ const label={refund:'返品',bet:'競馬購入',payout:'競馬払戻'}[t.kind]||t.subcategory
+ return `<${tag} class="row" ${t.author?'data-edit="'+t.id+'"':''}><div><small>${esc(t.day.slice(5).replace('-','/'))} ・ ${esc(t.category)} ${esc(label)}</small><b>${esc(t.memo||t.category)}</b><small>${esc(t.account)} ${t.author?'・ '+esc(t.author)+' ・ 編集 ›':''}</small></div><strong class="${credit?'plus':'minus'}">${credit?'+':'−'}${yen(t.amount)}</strong></${tag}>`
 }
 function details(){
- const rows=data.entries.filter(t=>t.day.startsWith(month)&&(!category||t.category===category)&&(!filter||filter===t.kind)&&[t.memo,t.category,t.subcategory].some(s=>s?.toLowerCase().includes(query.trim().toLowerCase())))
- $('#details').innerHTML=`<small>${rows.length} 件</small>`+ (rows.map(t=>{
- const tag=t.author?'button':'div',income=t.kind==='income'
- return `<${tag} class="row" ${t.author?'data-edit="'+t.id+'"':''}><div><small>${esc(t.day.slice(5).replace('-','/'))} ・ ${esc(t.category)} ${esc(t.subcategory)}</small><b>${esc(t.memo||t.category)}</b><small>${esc(t.account)} ${t.author?'・ '+esc(t.author)+' ・ 編集 ›':''}</small></div><strong class="${income?'plus':'minus'}">${income?'+':'−'}${yen(t.amount)}</strong></${tag}>`
- }).join('')||empty('該当する明細はありません'))
+ const rows=data.entries.filter(t=>t.day.startsWith(month)&&(!filter||filter===t.flow)&&[t.memo,t.category,t.subcategory].some(s=>s?.toLowerCase().includes(query.trim().toLowerCase())))
+ $('#details').innerHTML=`<small>${rows.length} 件</small>`+(rows.map(detailRow).join('')||empty('該当する明細はありません'))
 }
 function choices(kind){
- const base=kind==='expense'?['家賃','光熱費','通信費','サブスク','外食','食料品','日用品','交通','医療','衣服・美容','趣味・娯楽','教育・書籍','税・社会保障','旅行','その他','未分類']:['収入','給与','その他']
+ const base=kind==='expense'?['家賃','光熱費','通信費','サブスク','外食','食料品','日用品','交通','医療','衣服・美容','趣味・娯楽','教育・書籍','税・社会保障','旅行','その他','ふるさと納税','要確認']:['収入','給与','その他']
  return [...new Set([...data.categories.filter(t=>t.kind===kind).map(t=>t.category),...base,...(kind==='expense'?data.budgets.map(t=>t.category):[])])]
 }
 function budget(){
@@ -180,7 +196,7 @@ function modal(title,fields,route,extra={},remove=false){
    await api(path,body)
    dialog.close()
    if(body.day){
-    month=body.day.slice(0,7);page='list';filter=query=category=''
+    month=body.day.slice(0,7);page='list';filter=query=''
    }
    await refresh()
    toast(path==='delete'||body.delete?'削除しました':'保存しました')
@@ -214,10 +230,14 @@ function entry(t={}){
 document.addEventListener('click',e=>{
  const b=e.target.closest('button')
  if(!b||!data)return
+ if(b.id==='dismiss'){
+  $('#install').hidden=true
+  try{localStorage.setItem('install-dismissed','1')}catch{}
+  return
+ }
  const d=b.dataset
  if(d.tab)navigate(d.tab)
  if(d.step)refresh(move(+d.step)).catch(error)
- if(d.cat)navigate('list',d.cat)
  if('filter' in d){filter=d.filter;render()}
  if('balance' in d){
   const a=data.manualBalances.find(r=>r.id===+d.balance)
@@ -231,4 +251,6 @@ document.addEventListener('click',e=>{
   modal(d.budget+' の予算',`<small>${month} ・ 0で設定解除</small>`+amountField(current?.amount,0),'budget',{month,category:d.budget})
  }
 })
+if(typeof navigator!=='undefined' && navigator.serviceWorker)
+ navigator.serviceWorker.register('/sw.js').catch(()=>{})
 refresh().catch(error)

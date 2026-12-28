@@ -1,5 +1,6 @@
 import schema from './schema.sql'
-import {check, day, month, string, integer, Invalid, normalize, sync} from './sync.mjs'
+import {icons} from './icons.mjs'
+import {check, day, month, string, integer, Invalid, normalize, serviceName, sync} from './sync.mjs'
 
 const reply = (status, value = {ok:false}, headers = {}) => Response.json(value, {
   status, headers: {...headers, 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'}
@@ -25,50 +26,59 @@ async function matches(input, secret) {
 const sum = rows => rows.reduce((total,row)=>total+row.amount,0)
 
 function subscriptions(entries,previous) {
-  const items = entries.filter(e=>e.kind==='expense' && e.category==='サブスク')
-    .map(({day,memo,amount})=>({day,memo,amount}))
+  const items = entries.filter(e=>e.flow==='expense' && e.category==='サブスク')
   function group(rows) {
     const groups = new Map()
-    for (const {memo,amount} of rows) {
+    for (const row of rows) {
+      const memo = serviceName(row.memo) || row.memo.trim() || '名称未入力'
       const key = normalize(memo)
-      if (!groups.has(key)) groups.set(key,{memo,amount:0})
-      groups.get(key).amount += amount
+      if (!groups.has(key)) groups.set(key,{memo,amount:0,items:[]})
+      const group = groups.get(key)
+      group.amount += row.net
+      group.items.push(row)
     }
     return groups
   }
   const now = group(items), before = group(previous)
-  const increased = [], stopped = []
+  const services = [], increased = [], stopped = []
   for (const [key,row] of now) {
-    const prior = before.get(key)
-    if (!prior || row.amount>prior.amount) increased.push({...row,previous:prior?.amount ?? null})
+    const prior = before.get(key)?.amount ?? null
+    const {memo,amount} = row
+    const change = prior===null?'新規':amount>prior?'増額':amount<prior?'減額':'継続'
+    services.push({...row,previous:prior,change})
+    if (prior===null || amount>prior) increased.push({memo,amount,previous:prior})
   }
-  for (const [key,row] of before) if (!now.has(key)) stopped.push(row)
-  return {items,total:sum(items),increased,stopped}
+  for (const [key,{memo,amount,items}] of before) if (!now.has(key)) {
+    stopped.push({memo,amount})
+    services.push({memo,amount:0,previous:amount,change:'停止候補',items})
+  }
+  return {items,total:sum(services),services,increased,stopped}
 }
 
 async function snapshot(db, selected) {
   const today = new Date(Date.now()+9*3600000).toISOString().slice(0,10)
   const m = selected === undefined ? today.slice(0,7) : month(selected)
-  const [balances,holdings,entries,totals,budgets,categories,manual,trend,previous] = await db.batch([
+  const [balances,holdings,entries,totals,budgets,categories,manual,trend,previous,movements] = await db.batch([
     db.prepare('SELECT * FROM balances WHERE day=(SELECT max(day) FROM balances) ORDER BY amount DESC'),
     db.prepare('SELECT * FROM holdings ORDER BY amount DESC'),
-    db.prepare('SELECT * FROM entries WHERE substr(day,1,7)=? ORDER BY day DESC,id DESC').bind(m),
-    db.prepare(`SELECT substr(day,1,7) month, kind, category, sum(amount) amount FROM entries
+    db.prepare('SELECT * FROM spending_v3 WHERE substr(day,1,7)=? ORDER BY day DESC,id DESC').bind(m),
+    db.prepare(`SELECT substr(day,1,7) month, flow kind, category, sum(net) amount FROM spending_v3
       WHERE substr(day,1,7) IN (?,strftime('%Y-%m',?||'-01','-1 month'))
       GROUP BY 1,2,3 ORDER BY amount DESC`).bind(m,m),
     db.prepare('SELECT * FROM budgets WHERE month=? ORDER BY amount DESC').bind(m),
-    db.prepare("SELECT DISTINCT kind,category FROM entries UNION SELECT 'expense',category FROM budgets"),
+    db.prepare("SELECT DISTINCT flow kind,category FROM spending_v3 UNION SELECT 'expense',category FROM budgets WHERE category!='未分類'"),
     db.prepare('SELECT * FROM manual_balances ORDER BY id'),
     db.prepare(`WITH RECURSIVE months(m,n) AS (
       SELECT ?,1 UNION ALL SELECT strftime('%Y-%m',m||'-01','-1 month'),n+1 FROM months WHERE n<6
-    ) SELECT m AS month,coalesce(sum(amount),0) AS amount FROM months
-      LEFT JOIN entries ON substr(day,1,7)=m AND kind='expense'
+    ) SELECT m AS month,coalesce(sum(net),0) AS amount FROM months
+      LEFT JOIN spending_v3 ON substr(day,1,7)=m AND flow='expense'
       GROUP BY m ORDER BY m`).bind(m),
-    db.prepare(`SELECT memo,amount FROM entries WHERE kind='expense' AND category='サブスク'
-      AND substr(day,1,7)=strftime('%Y-%m',?||'-01','-1 month')`).bind(m)
+    db.prepare(`SELECT memo,net,day,kind FROM spending_v3 WHERE flow='expense' AND category='サブスク'
+      AND substr(day,1,7)=strftime('%Y-%m',?||'-01','-1 month')`).bind(m),
+    db.prepare("SELECT count(*) n FROM ledger_v3 WHERE kind='transfer' AND substr(day,1,7)=?").bind(m)
   ])
   const husband = sum(balances.results), wife = sum(manual.results)
-  return {assets:{husband,wife,total:husband+wife},manualBalances:manual.results,
+  return {transfers:movements.results[0].n,assets:{husband,wife,total:husband+wife},manualBalances:manual.results,
     trend:trend.results,subscriptions:subscriptions(entries.results,previous.results),
     today, month:m, balances:balances.results, holdings:holdings.results,
     entries:entries.results, totals:totals.results, budgets:budgets.results, categories:categories.results}
@@ -110,6 +120,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url)
     const path = url.pathname
+    const icon = icons[path]
+    if (icon) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, undefined, {Allow:'GET, HEAD'})
+      const body = request.method === 'HEAD' ? null : Uint8Array.from(atob(icon), c=>c.charCodeAt(0))
+      return new Response(body, {headers:{
+        'Content-Type':'image/png', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'
+      }})
+    }
     const importing = path === '/api/sync'
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(request)
     if (!['/api/sync','/api/data','/api/entry','/api/delete','/api/budget','/api/balance'].includes(path)) return reply(404)
