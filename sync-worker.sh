@@ -6,9 +6,17 @@ import datetime as dt
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 from urllib.parse import urlsplit
+
+month_count = os.getenv('SYNC_MONTHS', '3')
+if not re.fullmatch(r'[1-9]|1[0-9]|2[0-4]', month_count):
+    sys.exit('SYNC_MONTHS は 1〜24 の整数で指定してください。')
+offset = os.getenv('SYNC_OFFSET_MONTHS', '0')
+if not re.fullmatch(r'0|[1-9][0-9]{0,2}', offset) or int(offset) > 240:
+    sys.exit('SYNC_OFFSET_MONTHS は 0〜240 の整数で指定してください。')
 
 url = urlsplit(os.getenv('WORKER_URL', ''))
 token = os.getenv('SYNC_TOKEN')
@@ -34,8 +42,10 @@ def fetch(name, key, **args):
 
 try:
     end = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+    for _ in range(int(offset)):
+        end = end.replace(day=1) - dt.timedelta(days=1)
     months, dates, transactions = [], [], []
-    for _ in range(3):
+    for _ in range(int(month_count)):
         start = end.replace(day=1)
         months.append(start.strftime('%Y-%m'))
         dates.append(end.isoformat())
@@ -45,7 +55,7 @@ try:
         transactions.extend(rows)
         end = start - dt.timedelta(days=1)
     payload = dict(months=months, transactions=transactions,
-        balances=fetch('list_asset_balances','balances',dates=dates),
+        balances=fetch('list_asset_balances','balances',dates=dates[:6]),
         holdings=fetch('list_asset_holdings','holdings'),
         summaries=fetch('list_household_summaries_by_category','household_summaries',months=months))
 except Exception:
